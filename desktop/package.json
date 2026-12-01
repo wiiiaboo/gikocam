@@ -1,14 +1,14 @@
 {
   "name": "gikocam-desktop",
   "productName": "Gikocam",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Gikocam for Windows: streams to gikopoipoi from the PC.",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "smoke": "electron . --smoke",
-    "package": "node node_modules/@electron/packager/bin/electron-packager.mjs . Gikocam --platform=win32 --arch=x64 --out=dist --overwrite --asar --ignore=^/dist"
+    "package": "node node_modules/@electron/packager/bin/electron-packager.mjs . Gikocam --platform=win32 --arch=x64 --out=dist --overwrite --asar --ignore=^/dist --ignore=^/native --extra-resource=native/bin/gikocam-audio.exe"
   },
   "devDependencies": {
     "@electron/packager": "20.3.1",

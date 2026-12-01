@@ -57,6 +57,7 @@
     <button id="torch" class="icon" aria-label="Torch" hidden>🔦</button>
     <button id="mute" class="icon" aria-label="Mute mic">🎤</button>
     <button id="padBtn" class="icon" aria-label="Move avatar">🕹️</button>
+    <button id="mixBtn" class="icon" aria-label="Audio mixer" hidden>🎚️</button>
   </div>
 
   <!-- Live view of the current room, shown with the movement pad -->
@@ -99,6 +100,14 @@
     <div id="roomsList"></div>
   </div>
 
+  <!-- Audio mixer (Gikocam Desktop) -->
+  <div id="mixerPanel" class="sheet" hidden>
+    <div class="sheet-head"><b>Audio mixer</b><button class="icon" data-close>✕</button></div>
+    <div id="mixChannels"></div>
+    <select id="mixAdd" class="mix-add"></select>
+    <div class="mix-master">Stream <span class="meter"><i id="mixMasterMeter"></i></span></div>
+  </div>
+
   <!-- Settings -->
   <div id="settingsPanel" class="sheet" hidden>
     <div class="sheet-head"><b>Settings</b><button class="icon" data-close>✕</button></div>
@@ -123,5 +132,6 @@
 
 <script src="brb.js"></script>
 <script src="app.js"></script>
+<script src="mixer.js"></script>
 </body>
 </html>

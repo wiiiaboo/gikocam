@@ -16,6 +16,7 @@ const $ = (id) => document.getElementById(id);
 // Running inside Gikocam Desktop (desktop/preload.js)?
 const DESKTOP = !!window.gikocamDesktop;
 if (DESKTOP) document.body.classList.add("desktop");
+if (DESKTOP) document.getElementById("mic").closest("label").hidden = true; // the mixer replaces it
 const store = {
   get: (k, d) => { try { const v = localStorage.getItem("gikocam." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem("gikocam." + k, JSON.stringify(v)); } catch {} },
@@ -665,7 +666,8 @@ async function startCamera() {
 // Desktop: capture cards and webcams are often already open in another program
 // (OBS, the Elgato app). Try the saved camera first, then the others.
 async function startDesktopCamera() {
-  const audio = (await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } })).getAudioTracks()[0];
+  // Ask for mic access first: device names are only visible after that.
+  (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop());
   await refreshDevices();
   const cams = S.devices.filter(d => d.kind === "videoinput");
   const order = [S.backId, ...cams.map(d => d.deviceId).filter(id => id !== S.backId)].filter(Boolean);
@@ -677,12 +679,16 @@ async function startDesktopCamera() {
     } catch (e) { busy.push((cams.find(d => d.deviceId === id) || {}).label || "camera"); }
   }
   if (!S.videoTrack) {
-    audio.stop();
     throw new Error(cams.length ? "No camera could be opened (" + busy.join(", ") + "). Close the program using it and try again."
       : "No camera found.");
   }
   if (busy.length) toast(busy.join(", ") + " is in use by another program, using " + S.videoTrack.label, 5000);
-  S.audioTrack = audio;
+  // The stream's sound is the mixer's output (🎚️): mics, PC sound, single programs.
+  try { S.audioTrack = await Mixer.start(); }
+  catch (e) {
+    toast("Audio mixer failed (" + e.message + "), using the default microphone", 6000);
+    S.audioTrack = (await navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks()[0];
+  }
   await refreshDevices();   // labels are only known after access was granted
   showPreview(); renderMics();
 }
@@ -890,7 +896,7 @@ document.addEventListener("visibilitychange", () => {
     if (S.videoTrack && S.videoTrack.readyState === "ended") {
       setVideoDevice(S.facing === "front" ? S.frontId : (S.fixedLensId || S.backId)).catch(() => {});
     }
-    if (S.audioTrack && S.audioTrack.readyState === "ended") $("mic").dispatchEvent(new Event("change"));
+    if (!DESKTOP && S.audioTrack && S.audioTrack.readyState === "ended") $("mic").dispatchEvent(new Event("change"));
   }
 });
 
