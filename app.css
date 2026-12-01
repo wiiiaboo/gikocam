@@ -39,6 +39,8 @@ button { cursor: pointer; }
 #cam { position: fixed; inset: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
 #preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
 #preview.mirror { transform: scaleX(-1); }
+/* Gikocam Desktop: show the whole picture that is being sent, not a crop. */
+.desktop #preview { object-fit: contain; }
 
 .pill, .icon { background: var(--glass); border: 1px solid var(--line); border-radius: 999px;
   backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }

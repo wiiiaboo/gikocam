@@ -13,6 +13,9 @@ const ZOOM_PRESETS = [0.5, 1, 2, 3, 5];
 const CHAT_FADE_MS = 15000;
 
 const $ = (id) => document.getElementById(id);
+// Running inside Gikocam Desktop (desktop/preload.js)?
+const DESKTOP = !!window.gikocamDesktop;
+if (DESKTOP) document.body.classList.add("desktop");
 const store = {
   get: (k, d) => { try { const v = localStorage.getItem("gikocam." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem("gikocam." + k, JSON.stringify(v)); } catch {} },
@@ -645,6 +648,7 @@ const videoConstraints = (deviceId) => ({
 });
 
 async function startCamera() {
+  if (DESKTOP) return startDesktopCamera();
   const s = await navigator.mediaDevices.getUserMedia({
     video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
     audio: { echoCancellation: true, noiseSuppression: true },
@@ -656,6 +660,31 @@ async function startCamera() {
   if (S.backId && cur !== S.backId) await setVideoDevice(S.backId);
   else showPreview();
   renderMics();
+}
+
+// Desktop: capture cards and webcams are often already open in another program
+// (OBS, the Elgato app). Try the saved camera first, then the others.
+async function startDesktopCamera() {
+  const audio = (await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } })).getAudioTracks()[0];
+  await refreshDevices();
+  const cams = S.devices.filter(d => d.kind === "videoinput");
+  const order = [S.backId, ...cams.map(d => d.deviceId).filter(id => id !== S.backId)].filter(Boolean);
+  const busy = [];
+  for (const id of order) {
+    try {
+      S.videoTrack = (await navigator.mediaDevices.getUserMedia({ video: videoConstraints(id) })).getVideoTracks()[0];
+      break;
+    } catch (e) { busy.push((cams.find(d => d.deviceId === id) || {}).label || "camera"); }
+  }
+  if (!S.videoTrack) {
+    audio.stop();
+    throw new Error(cams.length ? "No camera could be opened (" + busy.join(", ") + "). Close the program using it and try again."
+      : "No camera found.");
+  }
+  if (busy.length) toast(busy.join(", ") + " is in use by another program, using " + S.videoTrack.label, 5000);
+  S.audioTrack = audio;
+  await refreshDevices();   // labels are only known after access was granted
+  showPreview(); renderMics();
 }
 
 function stopCamera() {
@@ -671,6 +700,9 @@ async function refreshDevices() {
   // zooming (0.5x–10x), like the iPhone Camera app.
   S.backId = (find(/back triple/i) || find(/back dual wide/i) || find(/back dual/i) || find(/^back camera$/i) ||
               find(/back|rear|environment/i) || cams[0] || {}).deviceId || null;
+  // Desktop: the camera picked last time, if it's still plugged in.
+  const saved = DESKTOP && store.get("desktopCamera", null);
+  if (saved && cams.some(d => d.deviceId === saved)) S.backId = saved;
   S.frontId = (find(/^front camera$/i) || find(/front|user|face/i) || {}).deviceId || null;
   $("flip").hidden = !S.frontId;
   renderLenses();
@@ -781,6 +813,22 @@ $("torch").onclick = async () => {
 // ---- fixed lenses (settings)
 function renderLenses() {
   const box = $("lenses"); box.innerHTML = "";
+  if (DESKTOP) {
+    // A plain camera picker: webcams, capture cards, virtual cameras.
+    $("lensLabel").textContent = "Camera";
+    const cur = S.videoTrack && S.videoTrack.getSettings().deviceId;
+    for (const d of S.devices.filter(d => d.kind === "videoinput")) {
+      const b = document.createElement("button");
+      b.textContent = d.label || "Camera";
+      b.classList.toggle("sel", d.deviceId === cur);
+      b.onclick = async () => {
+        S.fixedLensId = d.deviceId; S.facing = "back"; store.set("desktopCamera", d.deviceId);
+        await setVideoDevice(d.deviceId).catch(e => toast(e.message));
+      };
+      box.appendChild(b);
+    }
+    return;
+  }
   const cams = S.devices.filter(d => d.kind === "videoinput" && !/dual|triple/i.test(d.label));
   const auto = document.createElement("button");
   auto.textContent = "Auto (pinch zoom)";
