@@ -5,7 +5,8 @@
 // the PC over WebRTC (directly, or through the TURN server on the VPS when the
 // networks won't allow that), plus a control channel. The PC holds the
 // gikopoipoi session and the stream; on the phone, chat, the room view, moving,
-// Go live and ☕ all work through the PC. Lens switching and zoom stay on the phone.
+// Go live, ☕ and the PC's audio mixer (🎚️) all work through the PC. Lens
+// switching and zoom stay on the phone.
 //
 // Desktop: the phone shows up as a camera ("📱 Phone") and a mixer source. If
 // the phone drops off while live, the PC fades to the BRB picture itself and
@@ -26,12 +27,32 @@ const Remote = (() => {
 
   function ctl(msg) { if (dc && dc.readyState === "open") dc.send(JSON.stringify(msg)); }
 
+  // The PC's audio mixer, shown and controlled here.
+  let mixState = [], volTimer = null, volPending = null;
+  const mixActions = {
+    vol(id, vol, final) {
+      // Faders send at most ~15 updates a second, plus the final value.
+      volPending = { t: "mix-vol", id, vol, final };
+      if (final) { clearTimeout(volTimer); volTimer = null; ctl(volPending); volPending = null; return; }
+      if (!volTimer) volTimer = setTimeout(() => { volTimer = null; if (volPending) { ctl(volPending); volPending = null; } }, 66);
+    },
+    mute(id, muted) { ctl({ t: "mix-mute", id, muted }); },
+    remove(id) { ctl({ t: "mix-remove", id }); },
+  };
+  function openMixer() {
+    $("mixerPanel").hidden = false;
+    MixerUI.render(mixState, mixActions);
+    ctl({ t: "mix-get" });
+    ctl({ t: "mix-levels", on: true });
+  }
+
   async function start() {
     iceCfg = await getIce();
     const r = await request({ t: "cam-join" }, ["cam-joined"]);
     if (!r.host) throw new Error("Gikocam Desktop isn't running on your PC (or isn't logged in yet).");
     S.remote = true;
     S.loggedIn = true; // keeps the relay connection coming back if it drops
+    $("mixBtn").hidden = false;
     connect();
   }
 
@@ -78,6 +99,12 @@ const Remote = (() => {
 
   function onCtl(m) {
     if (m.t === "relay") return onRelayMessage(m.msg);
+    if (m.t === "mix") { mixState = m.channels || []; return MixerUI.render(mixState, mixActions); }
+    if (m.t === "mix-options") return MixerUI.fill(m.options || []);
+    if (m.t === "mix-levels") {
+      if ($("mixerPanel").hidden) return ctl({ t: "mix-levels", on: false });
+      return MixerUI.levels(m.levels || {}, m.master);
+    }
     if (m.t === "hello") { S.userId = m.userId; applyRoomState(m.room); }
     if (m.t === "hello" || m.t === "status") {
       S.wantLive = !!m.live; S.pcStream = m.stream;
@@ -91,7 +118,7 @@ const Remote = (() => {
     if (!S.pc || S.pc.connectionState !== "connected") connect();
   }
 
-  return { start, ctl, onSignal, rejoin, linked: () => !!(S.pc && S.pc.connectionState === "connected") };
+  return { start, ctl, onSignal, rejoin, openMixer, linked: () => !!(S.pc && S.pc.connectionState === "connected") };
 })();
 
 // Login screen: offer "Send to my PC" while Gikocam Desktop is waiting.
@@ -101,6 +128,13 @@ if (!DESKTOP) {
     if (!S.ws || S.ws.readyState !== 1) { try { await connectRelay(); } catch { return; } }
     send({ t: "cam-peek" });
   }, 4000);
+}
+if (!DESKTOP) {
+  $("mixBtn").onclick = () => { if (S.remote) Remote.openMixer(); };
+  $("mixAdd").onchange = (e) => {
+    const v = e.target.value; e.target.value = "";
+    if (v && S.remote) Remote.ctl({ t: "mix-add", src: JSON.parse(v) });
+  };
 }
 $("remoteBtn").onclick = async () => {
   const err = $("loginError"); err.hidden = true;
@@ -129,6 +163,7 @@ const PhoneLink = (() => {
   const ALLOWED = new Set(["user-msg", "user-move", "user-change-room", "user-bubble-position"]);
   let pc = null, dc = null, peer = null, iceCfg = null, chain = Promise.resolve();
   let video = null, audio = null, audioEl = null, lastStatus = "";
+  let mixTimer = null, levelTimer = null;
   const phoneTracks = new WeakSet();
 
   function ctl(msg) { if (dc && dc.readyState === "open") dc.send(JSON.stringify(msg)); }
@@ -234,8 +269,33 @@ const PhoneLink = (() => {
     ctl({ t: "status", live: S.wantLive, stream: S.streamState });
   }
 
+  // Mixer changes go to the phone (batched).
+  function mixerChanged() {
+    if (!linked() || !Mixer || mixTimer) return;
+    mixTimer = setTimeout(() => { mixTimer = null; ctl({ t: "mix", channels: Mixer.view() }); }, 100);
+  }
+
   function onCtl(m) {
     if (m.t === "hello-phone") return hello();
+    if (m.t.startsWith("mix") && Mixer) {
+      if (m.t === "mix-get") {
+        ctl({ t: "mix", channels: Mixer.view() });
+        Mixer.options().then((o) => ctl({ t: "mix-options", options: o })).catch(() => {});
+      }
+      else if (m.t === "mix-vol") Mixer.actions.vol(String(m.id), m.vol, !!m.final);
+      else if (m.t === "mix-mute") Mixer.actions.mute(String(m.id), !!m.muted);
+      else if (m.t === "mix-remove") Mixer.actions.remove(String(m.id));
+      else if (m.t === "mix-add") Mixer.actions.add(m.src);
+      else if (m.t === "mix-levels") {
+        clearInterval(levelTimer); levelTimer = null;
+        // Live meters for the phone's panel, ~8 times a second while it's open.
+        if (m.on) levelTimer = setInterval(() => {
+          if (!linked()) { clearInterval(levelTimer); levelTimer = null; return; }
+          ctl({ t: "mix-levels", ...Mixer.levels() });
+        }, 125);
+      }
+      return;
+    }
     if (m.t === "emit" && ALLOWED.has(m.event)) return emit(m.event, ...(Array.isArray(m.args) ? m.args : []));
     if (m.t === "rooms") return send({ t: "rooms" });
     if (m.t === "live") {
@@ -252,7 +312,7 @@ const PhoneLink = (() => {
   }
 
   return {
-    host, onRelay, forward, status, useCamera, linked,
+    host, onRelay, forward, status, useCamera, linked, mixerChanged,
     owns: (t) => !!t && phoneTracks.has(t),
     hasCamera: () => !!(video && video.readyState === "live" && linked()),
     audioStream: () => (audio && linked() ? audio : null),

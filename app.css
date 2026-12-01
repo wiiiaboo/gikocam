@@ -120,7 +120,7 @@ button { cursor: pointer; }
 .wrap button.sel { background: var(--accent); color: #000; border-color: var(--accent); }
 .stats { font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; color: #9a9a9a; }
 /* Audio mixer */
-#mixerPanel { max-width: 560px; left: auto; right: 0; border-radius: 16px 0 0 0; }
+#mixerPanel { width: min(560px, 100%); left: auto; right: 0; border-radius: 16px 0 0 0; }
 .mix-ch { background: #1c1c20; border: 1px solid #333; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }
 .mix-ch.muted { opacity: .55; }
 .mix-top { display: flex; align-items: center; gap: 8px; }

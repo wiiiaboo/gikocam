@@ -4,13 +4,90 @@
 //   - audio inputs (microphones, capture-card audio, virtual cables)
 //   - all PC sound except Gikocam
 //   - one program, e.g. Spotify (Windows process loopback via gikocam-audio.exe)
-// The setup is saved and restored next time. Loaded after app.js (uses $, store, DESKTOP, toast).
+//   - the phone's microphone when it's the PC's camera (remote.js)
+// The setup is saved and restored next time. The same panel on a phone that
+// feeds the PC controls the PC's mixer (remote.js).
+// Loaded after app.js and remote.js (uses $, store, DESKTOP, toast, PhoneLink).
+
+// ------------------------------------------------------------------ panel UI
+// Draws channels it is given: {id, kind, label, title, state, error, vol, muted}.
+// Actions go to `h`: vol(id, volume, final), mute(id, muted), remove(id).
+const MixerUI = (() => {
+  let bars = new Map(), dragging = false;
+  const STATE_TEXT = { starting: "starting…", stopped: "stopped" };
+
+  function render(chans, h) {
+    const box = $("mixChannels");
+    if (!box || $("mixerPanel").hidden || dragging) return;
+    box.innerHTML = "";
+    bars = new Map();
+    for (const ch of chans) {
+      const row = document.createElement("div"); row.className = "mix-ch" + (ch.muted ? " muted" : "");
+      const top = document.createElement("div"); top.className = "mix-top";
+      const name = document.createElement("span"); name.className = "mix-name"; name.textContent = ch.label;
+      if (ch.title) name.title = ch.title;
+      const st = document.createElement("small"); st.className = "mix-state";
+      st.textContent = ch.state === "missing" ? (ch.kind === "app" ? "not running" : "not connected") : (STATE_TEXT[ch.state] || "");
+      if (ch.error) { st.textContent = "error"; st.title = ch.error; }
+      const mute = document.createElement("button"); mute.className = "icon small" + (ch.muted ? " off" : "");
+      mute.textContent = ch.muted ? "🔇" : "🔊"; mute.title = ch.muted ? "Unmute" : "Mute";
+      mute.onclick = () => h.mute(ch.id, !ch.muted);
+      const del = document.createElement("button"); del.className = "icon small"; del.textContent = "✕"; del.title = "Remove";
+      del.onclick = () => h.remove(ch.id);
+      top.append(name, st, mute, del);
+      const fader = document.createElement("input");
+      fader.type = "range"; fader.min = 0; fader.max = 150; fader.value = Math.round(ch.vol * 100);
+      const pct = document.createElement("small"); pct.className = "mix-pct"; pct.textContent = fader.value + "%";
+      fader.onpointerdown = () => { dragging = true; };
+      fader.oninput = () => { pct.textContent = fader.value + "%"; h.vol(ch.id, fader.value / 100, false); };
+      fader.onchange = () => { dragging = false; h.vol(ch.id, fader.value / 100, true); };
+      fader.onpointerup = fader.onpointercancel = () => { dragging = false; };
+      const meter = document.createElement("span"); meter.className = "meter";
+      const bar = document.createElement("i"); meter.appendChild(bar);
+      bars.set(ch.id, bar);
+      const ctl = document.createElement("div"); ctl.className = "mix-ctl"; ctl.append(fader, pct);
+      row.append(top, ctl, meter);
+      box.appendChild(row);
+    }
+    if (!chans.length) box.textContent = "No sources. The stream is silent.";
+  }
+
+  // options: [{group, label, src}]
+  function fill(options) {
+    const sel = $("mixAdd");
+    sel.innerHTML = "";
+    const first = document.createElement("option"); first.textContent = "+ Add a source…"; first.value = "";
+    sel.appendChild(first);
+    const groups = new Map();
+    for (const o of options) {
+      if (!groups.has(o.group)) { const g = document.createElement("optgroup"); g.label = o.group; groups.set(o.group, g); sel.appendChild(g); }
+      const el = document.createElement("option"); el.textContent = o.label; el.value = JSON.stringify(o.src);
+      groups.get(o.group).appendChild(el);
+    }
+  }
+
+  // Green, yellow when loud, red when clipping.
+  function show(bar, p) {
+    bar.style.width = Math.min(100, Math.sqrt(p) * 100) + "%";
+    bar.style.background = p >= 0.99 ? "#ff3b30" : p >= 0.7 ? "#ffd60a" : "#4caf50";
+  }
+  // levels: {channelId: peak}, master: peak
+  function levels(byId, master) {
+    for (const [id, p] of Object.entries(byId)) { const b = bars.get(id); if (b) show(b, p); }
+    if (master !== undefined && master !== null) show($("mixMasterMeter"), master);
+  }
+
+  return { render, fill, levels };
+})();
+
+// ------------------------------------------------------------------ the mixer (desktop)
 const Mixer = (() => {
   if (!DESKTOP || !window.gikocamDesktop.audio) return null;
   const A = window.gikocamDesktop.audio;
   const SKIP_APPS = /^(svchost|audiodg|gikocam|electron)$/i;
+  const KINDS = new Set(["device", "system", "app", "phone"]);
   let ctx = null, master = null, dest = null, masterMeter = null, seq = 0;
-  const chans = []; // {id, src, label, vol, muted, gain, meter, input, node, stream, captureId, pid, state, tail}
+  const chans = []; // {id, src, label, vol, muted, gain, meter, input, node, stream, captureId, pid, state, error, tail}
 
   // ---- native PCM from the helper
   A.onData((captureId, chunk) => {
@@ -160,80 +237,70 @@ const Mixer = (() => {
     return dest.stream.getAudioTracks()[0];
   }
 
-  // ---- UI
-  const STATE_TEXT = { starting: "starting…", missing: "not running", stopped: "stopped" };
-  function render() {
-    const box = $("mixChannels");
-    if (!box || $("mixerPanel").hidden) return;
-    box.innerHTML = "";
-    for (const ch of chans) {
-      const row = document.createElement("div"); row.className = "mix-ch" + (ch.muted ? " muted" : "");
-      const top = document.createElement("div"); top.className = "mix-top";
-      const name = document.createElement("span"); name.className = "mix-name"; name.textContent = ch.label;
-      if (ch.src.kind === "app" && ch.src.title) name.title = ch.src.title;
-      const st = document.createElement("small"); st.className = "mix-state";
-      st.textContent = ch.src.kind !== "app" && ch.state === "missing" ? "not connected" : (STATE_TEXT[ch.state] || "");
-      if (ch.error) { st.textContent = "error"; st.title = ch.error; }
-      const mute = document.createElement("button"); mute.className = "icon small" + (ch.muted ? " off" : "");
-      mute.textContent = ch.muted ? "🔇" : "🔊"; mute.title = ch.muted ? "Unmute" : "Mute";
-      mute.onclick = () => { ch.muted = !ch.muted; applyGain(ch); persist(); render(); };
-      const del = document.createElement("button"); del.className = "icon small"; del.textContent = "✕"; del.title = "Remove";
-      del.onclick = () => remove(ch);
-      top.append(name, st, mute, del);
-      const fader = document.createElement("input");
-      fader.type = "range"; fader.min = 0; fader.max = 150; fader.value = Math.round(ch.vol * 100);
-      const pct = document.createElement("small"); pct.className = "mix-pct"; pct.textContent = fader.value + "%";
-      fader.oninput = () => { ch.vol = fader.value / 100; pct.textContent = fader.value + "%"; applyGain(ch); };
-      fader.onchange = persist;
-      const meter = document.createElement("span"); meter.className = "meter"; const bar = document.createElement("i"); meter.appendChild(bar);
-      ch.bar = bar;
-      const ctl = document.createElement("div"); ctl.className = "mix-ctl"; ctl.append(fader, pct);
-      row.append(top, ctl, meter);
-      box.appendChild(row);
-    }
-    if (!chans.length) box.textContent = "No sources. The stream is silent.";
-  }
+  // ---- state and actions, used by this panel and by the phone (PhoneLink)
+  const view = () => chans.map(c => ({
+    id: c.id, kind: c.src.kind, label: c.label, title: c.src.kind === "app" ? c.src.title || "" : "",
+    state: c.state, error: c.error || null, vol: c.vol, muted: c.muted,
+  }));
+  const byId = (id) => chans.find(c => c.id === id);
+  const actions = {
+    vol(id, v, final) {
+      const ch = byId(id); if (!ch) return;
+      ch.vol = Math.max(0, Math.min(1.5, Number(v) || 0)); applyGain(ch);
+      if (final) { persist(); render(); }
+    },
+    mute(id, m) { const ch = byId(id); if (!ch) return; ch.muted = !!m; applyGain(ch); persist(); render(); },
+    remove(id) { const ch = byId(id); if (ch) remove(ch); },
+    async add(src) {
+      if (!ctx || !src || !KINDS.has(src.kind)) return;
+      src = src.kind === "app" ? { kind: "app", name: String(src.name || ""), title: String(src.title || "") }
+        : src.kind === "device" ? { kind: "device", label: String(src.label || "") } : { kind: src.kind };
+      if (src.kind === "app" && !src.name) return;
+      if (chans.some(c => c.src.kind === src.kind && (src.kind === "app" ? c.src.name === src.name
+        : src.kind === "device" ? c.src.label === src.label : true))) return toast("Already in the mixer");
+      await add(src);
+    },
+  };
 
-  async function fillAddMenu() {
-    const sel = $("mixAdd");
-    sel.innerHTML = "";
-    const opt = (label, src, group) => {
-      const o = document.createElement("option"); o.textContent = label; o.value = src ? JSON.stringify(src) : "";
-      (group || sel).appendChild(o);
-    };
-    opt("+ Add a source…", null);
-    const inputs = document.createElement("optgroup"); inputs.label = "Audio inputs";
-    opt("Default microphone", { kind: "device", label: "" }, inputs);
-    if (PhoneLink) opt("📱 Phone microphone", { kind: "phone" }, inputs);
+  async function options() {
+    const out = [];
+    const o = (group, label, src) => out.push({ group, label, src });
+    o("Audio inputs", "Default microphone", { kind: "device", label: "" });
+    if (PhoneLink) o("Audio inputs", "📱 Phone microphone", { kind: "phone" });
     for (const d of await navigator.mediaDevices.enumerateDevices()) {
       if (d.kind !== "audioinput" || /^(Default|Communications) - /.test(d.label) || !d.label) continue;
-      opt(d.label, { kind: "device", label: d.label }, inputs);
+      o("Audio inputs", d.label, { kind: "device", label: d.label });
     }
-    sel.appendChild(inputs);
-    const pc = document.createElement("optgroup"); pc.label = "PC sound";
-    opt("All PC sound (except Gikocam)", { kind: "system" }, pc);
+    o("PC sound", "All PC sound (except Gikocam)", { kind: "system" });
     const apps = await A.list();
     if (Array.isArray(apps)) {
-      const byName = new Map();
-      for (const a of apps) if (!SKIP_APPS.test(a.name) && (!byName.has(a.name) || a.active)) byName.set(a.name, a);
-      for (const a of [...byName.values()].sort((x, y) => x.name.localeCompare(y.name)))
-        opt(pretty(a.name) + (a.title ? " — " + a.title.slice(0, 40) : ""), { kind: "app", name: a.name, title: a.title }, pc);
+      const named = new Map();
+      for (const a of apps) if (!SKIP_APPS.test(a.name) && (!named.has(a.name) || a.active)) named.set(a.name, a);
+      for (const a of [...named.values()].sort((x, y) => x.name.localeCompare(y.name)))
+        o("PC sound", pretty(a.name) + (a.title ? " — " + a.title.slice(0, 40) : ""), { kind: "app", name: a.name, title: a.title });
     }
-    sel.appendChild(pc);
+    return out;
+  }
+
+  const samples = new Float32Array(512);
+  const peak = (an) => { an.getFloatTimeDomainData(samples); let p = 0; for (const v of samples) p = Math.max(p, Math.abs(v)); return p; };
+  function levels() {
+    const out = {};
+    for (const c of chans) out[c.id] = +peak(c.meter).toFixed(3);
+    return { levels: out, master: masterMeter ? +peak(masterMeter).toFixed(3) : 0 };
+  }
+
+  // Redraw here, and tell the phone.
+  function render() {
+    MixerUI.render(view(), actions);
+    if (PhoneLink) PhoneLink.mixerChanged();
   }
 
   // Level meters, only while the panel is open.
-  const samples = new Float32Array(512);
-  const level = (an) => { an.getFloatTimeDomainData(samples); let p = 0; for (const v of samples) p = Math.max(p, Math.abs(v)); return p; };
-  // Green, yellow when loud, red when clipping.
-  function showLevel(bar, p) {
-    bar.style.width = Math.min(100, Math.sqrt(p) * 100) + "%";
-    bar.style.background = p >= 0.99 ? "#ff3b30" : p >= 0.7 ? "#ffd60a" : "#4caf50";
-  }
   function meters() {
     if ($("mixerPanel").hidden) return;
-    for (const ch of chans) if (ch.bar) showLevel(ch.bar, level(ch.meter));
-    if (masterMeter) showLevel($("mixMasterMeter"), level(masterMeter));
+    const l = levels();
+    MixerUI.levels(l.levels, l.master);
     requestAnimationFrame(meters);
   }
 
@@ -241,14 +308,11 @@ const Mixer = (() => {
   $("mixBtn").onclick = async () => {
     $("mixerPanel").hidden = false;
     render(); requestAnimationFrame(meters);
-    await fillAddMenu();
+    MixerUI.fill(await options());
   };
   $("mixAdd").onchange = async (e) => {
     const v = e.target.value; e.target.value = "";
-    if (!v || !ctx) return;
-    const src = JSON.parse(v);
-    if (chans.some(c => JSON.stringify(c.src) === v || (src.kind === "app" && c.src.kind === "app" && c.src.name === src.name))) return toast("Already in the mixer");
-    await add(src);
+    if (v) await actions.add(JSON.parse(v));
   };
 
   // The phone connected (or reconnected): (re)attach its microphone. The first
@@ -260,5 +324,5 @@ const Mixer = (() => {
     if (!store.get("mixerPhoneAdded", false)) { store.set("mixerPhoneAdded", true); await add({ kind: "phone" }); }
   }
 
-  return { start, list: () => chans, phoneChanged };
+  return { start, list: () => chans, phoneChanged, view, actions, options, levels };
 })();
