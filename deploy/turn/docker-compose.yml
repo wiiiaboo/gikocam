@@ -1,0 +1,12 @@
+# TURN server for the phone -> Gikocam Desktop link (coturn). Separate from the
+# gikocam container: set up once with deploy/turn/turn-setup.sh, not touched by
+# normal deploys. Host networking: TURN needs its UDP ports on the public IP.
+services:
+  coturn:
+    image: coturn/coturn:4.6
+    container_name: gikocam-turn
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ../../../gikocam-config/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]

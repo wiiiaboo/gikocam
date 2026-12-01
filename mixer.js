@@ -36,6 +36,7 @@ const Mixer = (() => {
 
   const pretty = (name) => name.replace(/[_-]+/g, " ").replace(/\b\w/g, c => c.toUpperCase());
   function labelFor(src) {
+    if (src.kind === "phone") return "📱 Phone microphone";
     if (src.kind === "system") return "All PC sound";
     if (src.kind === "app") return pretty(src.name);
     return src.label || "Default microphone";
@@ -45,6 +46,14 @@ const Mixer = (() => {
   async function connect(ch) {
     const src = ch.src;
     ch.error = null;
+    if (src.kind === "phone") {
+      const stream = PhoneLink && PhoneLink.audioStream();
+      if (!stream) { ch.state = "missing"; return; }
+      ch.input = ctx.createMediaStreamSource(stream);
+      ch.input.connect(ch.gain);
+      ch.state = "on";
+      return;
+    }
     if (src.kind === "device") {
       let deviceId = null;
       if (src.label) {
@@ -163,7 +172,7 @@ const Mixer = (() => {
       const name = document.createElement("span"); name.className = "mix-name"; name.textContent = ch.label;
       if (ch.src.kind === "app" && ch.src.title) name.title = ch.src.title;
       const st = document.createElement("small"); st.className = "mix-state";
-      st.textContent = ch.src.kind === "device" && ch.state === "missing" ? "not connected" : (STATE_TEXT[ch.state] || "");
+      st.textContent = ch.src.kind !== "app" && ch.state === "missing" ? "not connected" : (STATE_TEXT[ch.state] || "");
       if (ch.error) { st.textContent = "error"; st.title = ch.error; }
       const mute = document.createElement("button"); mute.className = "icon small" + (ch.muted ? " off" : "");
       mute.textContent = ch.muted ? "🔇" : "🔊"; mute.title = ch.muted ? "Unmute" : "Mute";
@@ -195,6 +204,7 @@ const Mixer = (() => {
     opt("+ Add a source…", null);
     const inputs = document.createElement("optgroup"); inputs.label = "Audio inputs";
     opt("Default microphone", { kind: "device", label: "" }, inputs);
+    if (PhoneLink) opt("📱 Phone microphone", { kind: "phone" }, inputs);
     for (const d of await navigator.mediaDevices.enumerateDevices()) {
       if (d.kind !== "audioinput" || /^(Default|Communications) - /.test(d.label) || !d.label) continue;
       opt(d.label, { kind: "device", label: d.label }, inputs);
@@ -241,5 +251,14 @@ const Mixer = (() => {
     await add(src);
   };
 
-  return { start, list: () => chans };
+  // The phone connected (or reconnected): (re)attach its microphone. The first
+  // time, add it to the mixer by itself; after that it's the user's call.
+  async function phoneChanged() {
+    if (!ctx) return;
+    const ch = chans.find(c => c.src.kind === "phone");
+    if (ch) { disconnect(ch); await connect(ch).catch(() => {}); render(); return; }
+    if (!store.get("mixerPhoneAdded", false)) { store.set("mixerPhoneAdded", true); await add({ kind: "phone" }); }
+  }
+
+  return { start, list: () => chans, phoneChanged };
 })();

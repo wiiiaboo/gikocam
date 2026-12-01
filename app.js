@@ -33,6 +33,7 @@ const S = {
   // stream
   wantLive: false, slot: null, pc: null, pendingOffer: null, streamState: "off", peerRetry: 0,
   brb: null, // {since, reason: "pause" | "camera"} while viewers see the be-right-back screen
+  remote: false, pcStream: null, // phone sending its camera to Gikocam Desktop (remote.js)
 };
 if (new URLSearchParams(location.search).get("relay")) store.set("relay", S.relayUrl);
 
@@ -45,7 +46,14 @@ function setStatus() {
   const el = $("status");
   let text = "offline", cls = "";
   const relayUp = S.ws && S.ws.readyState === 1;
-  if (!relayUp) { text = S.loggedIn ? "reconnecting…" : "offline"; cls = "warn"; }
+  if (S.remote) {
+    // Phone feeding Gikocam Desktop: the PC does the streaming.
+    if (!Remote.linked()) { text = "connecting to PC…"; cls = "warn"; }
+    else if (S.brb && S.wantLive) { text = "BRB"; cls = "brb"; }
+    else if (S.wantLive) { const ok = S.pcStream === "live"; text = ok ? "LIVE via PC" : "PC: " + (S.pcStream || "…"); cls = ok ? "is-live" : "warn"; }
+    else text = "on PC · not streaming";
+  }
+  else if (!relayUp) { text = S.loggedIn ? "reconnecting…" : "offline"; cls = "warn"; }
   else if (S.brb && S.wantLive) { text = "BRB"; cls = "brb"; }
   else if (S.streamState === "live") { text = "LIVE"; cls = "is-live"; }
   else if (S.streamState === "requesting" || S.streamState === "connecting") { text = "connecting…"; cls = "warn"; }
@@ -60,6 +68,7 @@ function setStatus() {
   bb.classList.toggle("on", !!S.brb);
   bb.textContent = S.brb ? "▶" : "☕";
   bb.setAttribute("aria-label", S.brb ? "Back on camera" : "Be right back");
+  if (DESKTOP && typeof PhoneLink !== "undefined" && PhoneLink) PhoneLink.status();
 }
 
 // ------------------------------------------------------------------ login screen
@@ -228,7 +237,11 @@ function connectRelay() {
     ws.onmessage = (ev) => onRelayMessage(JSON.parse(ev.data));
   });
 }
-function send(msg) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(msg)); }
+function send(msg) {
+  // Phone feeding the PC: chat, moving and room lists go to the PC, which is the one in gikopoipoi.
+  if (S.remote && (msg.t === "emit" || msg.t === "rooms")) return Remote.ctl(msg);
+  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(msg));
+}
 function emit(event, ...args) { send({ t: "emit", event, args }); }
 function request(msg, types) {
   return new Promise((resolve, reject) => { pending = { types, resolve, reject }; send(msg); });
@@ -240,10 +253,12 @@ function scheduleRelayReconnect() {
     if (!S.loggedIn) return;
     try {
       await connectRelay();
+      if (S.remote) return await Remote.rejoin();
       const res = await request({ t: "resume", sessionKey: S.sessionKey }, ["resumed", "resume-failed"]);
       if (res.t === "resume-failed") { sysMsg("Session expired, logging in again"); return relogin(); }
       applyRoomState(res.room);
       for (const m of res.missed) onRelayMessage(m);
+      if (DESKTOP && PhoneLink) PhoneLink.host();
       // With the relay's BRB stream up, a brb-handback (with our slot) follows.
       if (res.socketConnected && S.wantLive && !S.pc && !res.brb) requestStream();
     } catch { /* onclose schedules the next attempt */ }
@@ -258,6 +273,7 @@ async function relogin() {
 
 function onLoggedIn(res) {
   S.sessionKey = res.sessionKey; S.userId = res.userId; S.loggedIn = true;
+  if (DESKTOP && PhoneLink) PhoneLink.host();
   store.set("session", res.sessionKey);
   applyRoomState(res.room);
   sysMsg(`Joined ${roomLabel()} as ${store.get("name", "") || "Anonymous"}`);
@@ -271,7 +287,12 @@ function onRelayMessage(m) {
     if (m.t === "error") p.reject(new Error(m.message)); else p.resolve(m);
     return;
   }
+  // Desktop: the phone sees the room and chat through us.
+  if (DESKTOP && PhoneLink && (m.t === "event" || m.t === "rooms")) PhoneLink.forward(m);
   switch (m.t) {
+    case "cam-join": case "cam-host-replaced": return DESKTOP && PhoneLink && PhoneLink.onRelay(m);
+    case "cam-signal": return DESKTOP ? PhoneLink && PhoneLink.onRelay(m) : Remote.onSignal(m);
+    case "cam-peek": $("remoteBtn").hidden = DESKTOP || !m.host; return;
     case "event": return onGikoEvent(m.event, m.args || []);
     case "rooms": return renderRooms(m.rooms);
     case "brb-handback": return onBrbHandback(m.slot);
@@ -302,6 +323,7 @@ const roomLabel = () => (S.room && S.room.currentRoom && S.room.currentRoom.id) 
 const userName = (id) => { const u = S.users.get(id); return u ? (u.name || "Anonymous") : "?"; };
 
 function onGikoEvent(event, args) {
+  if (S.remote && /^server-(ok-to-stream|not-ok-to-stream|rtc-message)$/.test(event)) return;
   switch (event) {
     case "server-update-current-room-state":
       { const before = roomLabel(); applyRoomState(args[0]); if (roomLabel() !== before) sysMsg(`Now in ${roomLabel()}`); }
@@ -663,6 +685,21 @@ async function startCamera() {
   renderMics();
 }
 
+// A dark "waiting for a camera" picture, used until a camera (or the phone) is there.
+function placeholderTrack() {
+  const c = document.createElement("canvas"); c.width = 1280; c.height = 720;
+  const g = c.getContext("2d");
+  const paint = () => {
+    g.fillStyle = "#111"; g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = "#888"; g.font = "36px system-ui, sans-serif"; g.textAlign = "center";
+    g.fillText("Waiting for a camera…", c.width / 2, c.height / 2);
+  };
+  paint();
+  const t = c.captureStream(5).getVideoTracks()[0];
+  const timer = setInterval(() => (t.readyState === "live" ? paint() : clearInterval(timer)), 1000);
+  return t;
+}
+
 // Desktop: capture cards and webcams are often already open in another program
 // (OBS, the Elgato app). Try the saved camera first, then the others.
 async function startDesktopCamera() {
@@ -679,8 +716,11 @@ async function startDesktopCamera() {
     } catch (e) { busy.push((cams.find(d => d.deviceId === id) || {}).label || "camera"); }
   }
   if (!S.videoTrack) {
-    throw new Error(cams.length ? "No camera could be opened (" + busy.join(", ") + "). Close the program using it and try again."
-      : "No camera found.");
+    // Start anyway: the phone can be the camera (remote.js).
+    S.videoTrack = placeholderTrack();
+    toast((cams.length ? "No camera could be opened (" + busy.join(", ") + ")" : "No camera found") +
+      ". Connect your phone, or close the program using the camera.", 7000);
+    busy.length = 0;
   }
   if (busy.length) toast(busy.join(", ") + " is in use by another program, using " + S.videoTrack.label, 5000);
   // The stream's sound is the mixer's output (🎚️): mics, PC sound, single programs.
@@ -714,6 +754,7 @@ async function refreshDevices() {
   renderLenses();
 }
 
+const isPhoneTrack = (t) => DESKTOP && typeof PhoneLink !== "undefined" && !!PhoneLink && PhoneLink.owns(t);
 async function setVideoDevice(deviceId) {
   const old = S.videoTrack;
   let nt;
@@ -726,7 +767,7 @@ async function setVideoDevice(deviceId) {
   }
   const sender = videoSender();
   if (sender && !S.brb) await sender.replaceTrack(nt);
-  if (old && old !== nt) old.stop();
+  if (old && old !== nt && !isPhoneTrack(old)) old.stop();
   S.videoTrack = nt;
   showPreview();
 }
@@ -822,7 +863,14 @@ function renderLenses() {
   if (DESKTOP) {
     // A plain camera picker: webcams, capture cards, virtual cameras.
     $("lensLabel").textContent = "Camera";
-    const cur = S.videoTrack && S.videoTrack.getSettings().deviceId;
+    if (PhoneLink) {
+      const p = document.createElement("button");
+      p.textContent = "📱 Phone" + (PhoneLink.hasCamera() ? "" : " (not connected)");
+      p.classList.toggle("sel", isPhoneTrack(S.videoTrack));
+      p.onclick = () => PhoneLink.useCamera();
+      box.appendChild(p);
+    }
+    const cur = S.videoTrack && !isPhoneTrack(S.videoTrack) && S.videoTrack.getSettings().deviceId;
     for (const d of S.devices.filter(d => d.kind === "videoinput")) {
       const b = document.createElement("button");
       b.textContent = d.label || "Camera";
@@ -967,7 +1015,7 @@ const BRB = (() => {
   function exit() {
     if (!S.brb || S.brb.leaving) return;
     const cam = S.videoTrack;
-    if (!cam || cam.readyState !== "live" || cam.muted) { toast("The camera isn't back yet"); S.brb.reason = "camera"; return setStatus(); }
+    if (!cam || cam.readyState !== "live" || (cam.muted && !isPhoneTrack(cam))) { toast("The camera isn't back yet"); S.brb.reason = "camera"; return setStatus(); }
     S.brb.leaving = true;
     fade = { from: alpha, to: 0, t0: performance.now(), ms: FADE_MS, then: finish };
   }
@@ -994,7 +1042,7 @@ $("brbBtn").onclick = () => { if (S.brb) BRB.exit(); else BRB.enter("pause"); };
 // Heartbeat: lets the relay notice within seconds when the phone drops off
 // while live, and cover for it with the BRB stream.
 setInterval(() => {
-  if (!S.loggedIn) return;
+  if (!S.loggedIn || S.remote) return;
   send({ t: "hb", live: S.wantLive && S.slot !== null, orient: BRB.orient() });
 }, 2000);
 
@@ -1009,6 +1057,7 @@ function onBrbHandback(slot) {
 
 // ------------------------------------------------------------------ streaming
 $("live").onclick = () => {
+  if (S.remote) return Remote.ctl({ t: "live", on: !S.wantLive });
   if (S.wantLive) stopStream(); else { S.wantLive = true; requestStream(); }
   setStatus();
 };

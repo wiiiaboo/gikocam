@@ -35,6 +35,8 @@
     <select id="room"><option>admin_st</option></select>
   </label>
   <button id="enter" class="primary">Enter</button>
+  <!-- Shown while Gikocam Desktop is waiting for a phone (remote.js) -->
+  <button id="remoteBtn" class="primary remote" hidden>📱 Send my camera to my PC</button>
   <p id="loginError" class="error" hidden></p>
   <details class="adv"><summary>Relay server</summary>
     <input id="relayUrl" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -132,6 +134,7 @@
 
 <script src="brb.js"></script>
 <script src="app.js"></script>
+<script src="remote.js"></script>
 <script src="mixer.js"></script>
 </body>
 </html>

@@ -22,6 +22,14 @@
 //   -> {t:"logout"}
 //   <- {t:"socket", state}    "connected" | "disconnected" | "rejected"
 //   <- {t:"error", message}
+//
+// Phone as a remote camera for Gikocam Desktop (signalling only; media goes
+// phone <-> PC directly, or through the TURN server when it has to):
+//   -> {t:"turn"}             <- {t:"turn", iceServers}      STUN + short-lived TURN credentials
+//   -> {t:"cam-host"}         (desktop) accept phones         <- {t:"cam-join", from}  when one arrives
+//   -> {t:"cam-peek"}         <- {t:"cam-peek", host}         is a desktop waiting?
+//   -> {t:"cam-join"}         (phone)                         <- {t:"cam-joined"}
+//   -> {t:"cam-signal", to?, data}   <- {t:"cam-signal", from, data}   offer/answer/candidates
 
 import http from "node:http";
 import crypto from "node:crypto";
@@ -38,6 +46,25 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ||
   "http://localhost:8123,http://127.0.0.1:8123")   // production sets this in deploy/docker-compose.yml
   .split(",").map(s => s.trim()).filter(Boolean);
 const RESUME_GRACE_MS = Number(process.env.RESUME_GRACE_MS || 90_000);
+// TURN (coturn with use-auth-secret): relay hands out credentials valid for 12 h.
+let TURN_SECRET = process.env.TURN_SECRET || "";
+if (!TURN_SECRET && process.env.TURN_SECRET_FILE) {
+  try { TURN_SECRET = (await fs.readFile(process.env.TURN_SECRET_FILE, "utf8")).trim(); } catch {}
+}
+const TURN_URLS = (process.env.TURN_URLS || "").split(",").map(s => s.trim()).filter(Boolean);
+const STUN_URLS = ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"];
+function iceServers() {
+  const list = [{ urls: STUN_URLS }];
+  if (TURN_SECRET && TURN_URLS.length) {
+    const username = `${Math.floor(Date.now() / 1000) + 12 * 3600}:gikocam`;
+    const credential = crypto.createHmac("sha1", TURN_SECRET).update(username).digest("base64");
+    list.push({ urls: TURN_URLS, username, credential });
+  }
+  return list;
+}
+// The desktop accepting phones (one at a time), and the phones talking to it.
+let camHost = null;
+const camPhones = new Map(); // id -> ws
 const MAX_MISSED_EVENTS = 300;
 // A live phone that sends no heartbeat for this long is replaced by the BRB stream.
 const PHONE_SILENT_MS = Number(process.env.PHONE_SILENT_MS || 6_000);
@@ -520,6 +547,35 @@ wss.on("connection", (ws, req) => {
           if (s) s.destroy("ended from login screen");
           return reply({ t: "ended" });
         }
+        case "turn":
+          return reply({ t: "turn", iceServers: iceServers() });
+        case "cam-host": {
+          if (camHost && camHost !== ws && camHost.readyState === 1) camHost.send(JSON.stringify({ t: "cam-host-replaced" }));
+          camHost = ws;
+          log("cam_host", { phones: camPhones.size });
+          // Phones already waiting get introduced again.
+          for (const [id] of camPhones) reply({ t: "cam-join", from: id });
+          return reply({ t: "cam-host-ok" });
+        }
+        case "cam-peek":
+          return reply({ t: "cam-peek", host: !!(camHost && camHost.readyState === 1) });
+        case "cam-join": {
+          ws.camId = ws.camId || crypto.randomBytes(8).toString("hex");
+          camPhones.set(ws.camId, ws);
+          if (camHost && camHost.readyState === 1) camHost.send(JSON.stringify({ t: "cam-join", from: ws.camId }));
+          log("cam_join", { host: !!camHost });
+          return reply({ t: "cam-joined", host: !!(camHost && camHost.readyState === 1) });
+        }
+        case "cam-signal": {
+          const data = msg.data;
+          if (ws === camHost) {
+            const phone = camPhones.get(String(msg.to));
+            if (phone && phone.readyState === 1) phone.send(JSON.stringify({ t: "cam-signal", from: "host", data }));
+          } else if (ws.camId && camPhones.get(ws.camId) === ws && camHost && camHost.readyState === 1) {
+            camHost.send(JSON.stringify({ t: "cam-signal", from: ws.camId, data }));
+          }
+          return;
+        }
         case "emit": {
           if (!session) return reply({ t: "error", message: "not logged in" });
           if (!ALLOWED_EMITS.has(msg.event)) return reply({ t: "error", message: "event not allowed: " + msg.event });
@@ -548,7 +604,11 @@ wss.on("connection", (ws, req) => {
     }
   });
 
-  ws.on("close", () => { if (session) session.detach(ws); });
+  ws.on("close", () => {
+    if (session) session.detach(ws);
+    if (camHost === ws) camHost = null;
+    if (ws.camId && camPhones.get(ws.camId) === ws) camPhones.delete(ws.camId);
+  });
 });
 
 setInterval(() => { for (const s of sessions.values()) s.watch(); }, 1000);

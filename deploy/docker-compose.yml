@@ -11,6 +11,10 @@ services:
       ALLOWED_ORIGINS: https://cam.gikochan.net
       GIKO_BASE_URL: https://gikopoipoi.net
       ACCESS_TOKEN_FILE: /config/access-token
+      # TURN for the phone -> PC link; only offered once deploy/turn/turn-setup.sh
+      # has created the secret.
+      TURN_SECRET_FILE: /config/turn-secret
+      TURN_URLS: turn:cam.gikochan.net:3478?transport=udp,turn:cam.gikochan.net:3478?transport=tcp
     volumes:
       # Lives outside ~/gikocam so deploys never touch it. Edit
       # ~/gikocam-config/access-token on the VPS to change the token.

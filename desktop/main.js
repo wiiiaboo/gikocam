@@ -131,7 +131,7 @@ app.whenReady().then(() => {
       app.exit(0);
     });
     w.webContents.once("did-fail-load", (e, code, desc) => { console.log("SMOKE FAIL " + code + " " + desc); app.exit(1); });
-    setTimeout(() => { console.log("SMOKE TIMEOUT"); app.exit(2); }, 30000);
+    setTimeout(() => { console.log("SMOKE TIMEOUT"); app.exit(2); }, Number(process.env.GIKOCAM_SMOKE_TIMEOUT || 30000));
   }
 });
 
