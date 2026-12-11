@@ -405,18 +405,32 @@ function makeMsg(name, text, cls) {
   d.appendChild(document.createTextNode(text));
   return d;
 }
-function chatMsg(name, text, mine) { postMsg(makeMsg(name, text, mine ? "mine" : "")); }
+function chatMsg(name, text, mine) { postMsg(makeMsg(name, text, mine ? "mine" : ""), mine); }
 function sysMsg(text) { postMsg(makeMsg("", text, "sys")); }
-function postMsg(el) {
-  addLine($("chatLog"), el.cloneNode(true));
-  $("chatLog").scrollTop = 1e9;
+const nearBottom = (log) => log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+function postMsg(el, mine = false) {
+  // Expanded chat: follow new messages only if you're already at the bottom (or
+  // sent it yourself). Reading further up stays put, with a "new messages" button.
+  const log = $("chatLog");
+  const follow = $("chatPanel").hidden || mine || nearBottom(log);
+  log.appendChild(el.cloneNode(true));
+  const h = log.scrollHeight;
+  while (log.children.length > 200) log.firstChild.remove();
+  if (follow) { log.scrollTop = 1e9; $("chatNew").hidden = true; }
+  else {
+    log.scrollTop -= h - log.scrollHeight;   // oldest lines trimmed above: keep the same lines in view
+    $("chatNew").hidden = false;
+  }
   const feed = $("chatFeed");
   addLine(feed, el);
   while (feed.children.length > 8) feed.firstChild.remove();
   setTimeout(() => el.classList.add("fade"), CHAT_FADE_MS);
   setTimeout(() => el.remove(), CHAT_FADE_MS + 1000);
 }
-$("chatBtn").onclick = () => { $("chatPanel").hidden = false; $("chatFeed").hidden = true; $("chatLog").scrollTop = 1e9; $("chatInput").focus(); };
+const chatToBottom = () => { $("chatLog").scrollTop = 1e9; $("chatNew").hidden = true; };
+$("chatNew").onclick = chatToBottom;
+$("chatLog").addEventListener("scroll", () => { if (nearBottom($("chatLog"))) $("chatNew").hidden = true; }, { passive: true });
+$("chatBtn").onclick = () => { $("chatPanel").hidden = false; $("chatFeed").hidden = true; chatToBottom(); $("chatInput").focus(); };
 $("chatClose").onclick = () => { $("chatPanel").hidden = true; $("chatFeed").hidden = false; $("chatInput").blur(); };
 $("chatForm").onsubmit = (e) => {
   e.preventDefault();
