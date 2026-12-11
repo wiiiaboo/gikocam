@@ -46,6 +46,8 @@
 <!-- Camera + overlays -->
 <section id="cam" hidden>
   <video id="preview" playsinline autoplay muted></video>
+  <!-- The filtered picture (filters.js); shown and streamed instead when a filter is on -->
+  <canvas id="previewFx" hidden></canvas>
 
   <div id="topbar">
     <button id="roomBtn" class="pill"><span id="roomName">…</span> · <span id="userCount">0</span>👤</button>
@@ -59,6 +61,7 @@
     <button id="torch" class="icon" aria-label="Torch" hidden>🔦</button>
     <button id="mute" class="icon" aria-label="Mute mic">🎤</button>
     <button id="padBtn" class="icon" aria-label="Move avatar">🕹️</button>
+    <button id="fxBtn" class="icon" aria-label="Filters">🎨</button>
     <button id="mixBtn" class="icon" aria-label="Audio mixer" hidden>🎚️</button>
   </div>
 
@@ -77,6 +80,7 @@
   <div id="chatFeed" aria-live="polite"></div>
 
   <div id="bottom">
+    <div id="fxBar" hidden></div>
     <div id="zooms"></div>
     <div class="row">
       <button id="chatBtn" class="icon" aria-label="Chat">💬</button>
@@ -135,6 +139,7 @@
 
 <script src="brb.js"></script>
 <script src="app.js"></script>
+<script src="filters.js"></script>
 <script src="remote.js"></script>
 <script src="mixer.js"></script>
 </body>

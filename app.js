@@ -768,6 +768,8 @@ async function refreshDevices() {
   renderLenses();
 }
 
+// The camera picture that goes out: the filtered one when a filter is on (filters.js).
+const camOut = () => (typeof Fx !== "undefined" && Fx.track()) || S.videoTrack;
 const isPhoneTrack = (t) => DESKTOP && typeof PhoneLink !== "undefined" && !!PhoneLink && PhoneLink.owns(t);
 async function setVideoDevice(deviceId) {
   const old = S.videoTrack;
@@ -780,7 +782,7 @@ async function setVideoDevice(deviceId) {
     nt = (await navigator.mediaDevices.getUserMedia({ video: videoConstraints(deviceId) })).getVideoTracks()[0];
   }
   const sender = videoSender();
-  if (sender && !S.brb) await sender.replaceTrack(nt);
+  if (sender && !S.brb && !Fx.track()) await sender.replaceTrack(nt);
   if (old && old !== nt && !isPhoneTrack(old)) old.stop();
   S.videoTrack = nt;
   showPreview();
@@ -791,6 +793,7 @@ function showPreview() {
   v.srcObject = new MediaStream([S.videoTrack]);
   v.classList.toggle("mirror", S.videoTrack.getSettings().facingMode === "user");
   renderZooms(); renderTorch(); renderLenses();
+  Fx.cameraChanged();
   // Camera taken away (call, another app, backgrounded): viewers get the BRB screen.
   const t = S.videoTrack;
   const lost = () => { if (t === S.videoTrack && S.wantLive) BRB.enter("camera"); };
@@ -982,10 +985,11 @@ const BRB = (() => {
     return lastCamOrient;
   };
   function drawCamera(c, W, H) {
-    const v = $("preview");
+    const fx = Fx.canvas(), v = fx || $("preview");
+    const vw = fx ? fx.width : v.videoWidth, vh = fx ? fx.height : v.videoHeight;
     c.fillStyle = "#000"; c.fillRect(0, 0, W, H);
-    if (!v.videoWidth) return;
-    const s = Math.max(W / v.videoWidth, H / v.videoHeight), w = v.videoWidth * s, h = v.videoHeight * s;
+    if (!vw || !vh) return;
+    const s = Math.max(W / vw, H / vh), w = vw * s, h = vh * s;
     try { c.drawImage(v, (W - w) / 2, (H - h) / 2, w, h); } catch {}
   }
   function frame() {
@@ -1036,7 +1040,7 @@ const BRB = (() => {
   async function finish() {
     if (!S.brb || !S.brb.leaving) return;
     const snd = videoSender();
-    if (snd && S.videoTrack) await snd.replaceTrack(S.videoTrack).catch(() => {});
+    if (snd && S.videoTrack) await snd.replaceTrack(camOut()).catch(() => {});
     stop();
   }
   function stop() {
@@ -1123,7 +1127,7 @@ function startPeer() {
       setTimeout(() => { if (S.pc === pc && pc.iceConnectionState === "disconnected") restartPeer(); }, 6000);
     } else if (st === "failed") restartPeer();
   });
-  const ms = new MediaStream([BRB.track() || S.videoTrack, S.audioTrack].filter(Boolean));
+  const ms = new MediaStream([BRB.track() || camOut(), S.audioTrack].filter(Boolean));
   for (const t of ms.getTracks()) pc.addTrack(t, ms);
   setStatus();
 }

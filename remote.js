@@ -80,7 +80,7 @@ const Remote = (() => {
       else if (st === "disconnected") retry(6000); // often recovers by itself
       setStatus();
     };
-    const ms = new MediaStream([BRB.track() || S.videoTrack, S.audioTrack].filter(Boolean));
+    const ms = new MediaStream([BRB.track() || camOut(), S.audioTrack].filter(Boolean));
     for (const t of ms.getTracks()) pc.addTrack(t, ms);
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -227,7 +227,7 @@ const PhoneLink = (() => {
     if (!video || video.readyState !== "live") { toast("The phone isn't connected"); return; }
     const old = S.videoTrack;
     const sender = videoSender();
-    if (sender && !S.brb) await sender.replaceTrack(video);
+    if (sender && !S.brb && !Fx.track()) await sender.replaceTrack(video);
     if (old && old !== video && !phoneTracks.has(old)) old.stop();
     S.videoTrack = video; S.fixedLensId = "phone"; store.set("desktopCamera", "phone");
     showPreview();
