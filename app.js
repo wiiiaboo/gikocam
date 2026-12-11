@@ -480,20 +480,25 @@ function enterDoorIfOnOne() {
 }
 function showPos() { $("padPos").textContent = M.x === null ? "–" : `${M.x},${M.y}`; }
 
-setInterval(() => {
-  if (!M.dir || !S.loggedIn) return;
+// Only ticks while a direction is held (no idle timer), and steps at once on press.
+let moveTimer = null;
+function moveTick() {
+  if (!M.dir) { clearInterval(moveTimer); moveTimer = null; return; }
+  if (!S.loggedIn) return;
   const now = Date.now();
   if (M.waiting && now - M.sentAt > 2000) M.waiting = false;   // lost reply; don't get stuck
   if (M.waiting || now < M.readyAt) return;
   M.waiting = true; M.sentAt = now;
   emit("user-move", M.dir);
-}, 100);
+}
+function startMoving() { moveTick(); if (!moveTimer && M.dir) moveTimer = setInterval(moveTick, 100); }
 
 for (const b of $("pad").querySelectorAll("button")) {
   const start = (e) => {
     e.preventDefault();
     try { b.setPointerCapture(e.pointerId); } catch {}
     M.dir = b.dataset.dir; b.classList.add("held");
+    startMoving();
   };
   const end = () => { if (M.dir === b.dataset.dir) M.dir = null; b.classList.remove("held"); };
   b.addEventListener("pointerdown", start);
@@ -1181,10 +1186,15 @@ async function applyBitrate() {
   const p = sender.getParameters();
   if (!p.encodings || !p.encodings.length) return;
   p.encodings[0].maxBitrate = +$("quality").value;
+  // iPhones encode VP8 (the only codec gikopoipoi takes) in software, so fewer
+  // frames per second means noticeably less battery and heat.
+  p.encodings[0].maxFramerate = +$("fps").value;
   try { await sender.setParameters(p); } catch {}
 }
 $("quality").value = String(store.get("quality", 1000000));
 $("quality").onchange = () => { store.set("quality", +$("quality").value); applyBitrate(); };
+$("fps").value = String(store.get("fps", 30));
+$("fps").onchange = () => { store.set("fps", +$("fps").value); applyBitrate(); };
 
 // ---- settings sheet + live stats
 $("settingsBtn").onclick = () => { $("settingsPanel").hidden = false; renderMics(); renderLenses(); };
@@ -1202,6 +1212,7 @@ setInterval(async () => {
   const lines = [];
   const vs = S.videoTrack ? S.videoTrack.getSettings() : {};
   lines.push(`camera  ${S.videoTrack ? S.videoTrack.label : "-"} ${vs.width || "?"}x${vs.height || "?"} zoom ${(+currentZoom()).toFixed(2)}`);
+  { const si = typeof Fx !== "undefined" && Fx.stabInfo(); if (si) lines.push(si); }
   lines.push(`relay   ${S.ws && S.ws.readyState === 1 ? "connected" : "down"}   stream ${S.streamState}${S.slot !== null ? " (slot " + S.slot + ")" : ""}`);
   const sender = videoSender();
   if (sender) {
