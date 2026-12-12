@@ -138,7 +138,7 @@ $("enter").onclick = async () => {
     if (!S.ws || S.ws.readyState !== 1) await connectRelay();
     // A previous session from this phone still in gikopoipoi: end it, or there'd be two of you.
     if (oldSession) { await request({ t: "end", sessionKey: oldSession.key }, ["ended"]).catch(() => {}); hideRejoin(); }
-    const res = await request({ t: "login", name, characterId, areaId, roomId: $("room").value || "admin_st" }, ["login-ok"])
+    const res = await request({ t: "login", name, characterId, areaId, roomId: $("room").value || "admin_st" }, ["login-ok"], 45000)
       .catch(e => { throw new Error(/ip_restricted/.test(e.message)
         ? "gikopoipoi refused the login: this network's IP is restricted (ip_restricted)."
         : /\/api\/login/.test(e.message)
@@ -217,25 +217,36 @@ $("rejoinBtn").onclick = async () => {
 };
 
 // ------------------------------------------------------------------ relay connection
-let pending = null; // {types, resolve, reject}
+let pending = null; // {types, resolve, reject, timer}
+// One connection attempt at a time: several things want the relay (Enter, the
+// rejoin check, the "Send to my PC" check every 4 s). A second socket opened
+// while the first was still connecting used to replace it, so the login went
+// out on a socket that wasn't open yet, was dropped, and Enter hung on
+// "Connecting…".
+let relayConnecting = null;
 function connectRelay() {
-  return new Promise((resolve, reject) => {
+  if (S.ws && S.ws.readyState === 1) return Promise.resolve();
+  if (relayConnecting) return relayConnecting;
+  relayConnecting = new Promise((resolve, reject) => {
     const ws = new WebSocket(S.relayUrl);
     S.ws = ws;
-    const timer = setTimeout(() => { ws.close(); reject(new Error("Relay server did not answer (it may be waking up — try again in a minute)")); }, 60000);
-    ws.onopen = () => { clearTimeout(timer); S.relayRetry = 0; setStatus(); resolve(); };
+    const timer = setTimeout(() => { ws.close(); fail(new Error("Relay server did not answer (it may be waking up — try again in a minute)")); }, 30000);
+    const fail = (e) => { if (relayConnecting) { relayConnecting = null; reject(e); } };
+    ws.onopen = () => { clearTimeout(timer); relayConnecting = null; S.relayRetry = 0; setStatus(); resolve(); };
     ws.onerror = () => {};
     ws.onclose = (ev) => {
       clearTimeout(timer);
       if (S.ws !== ws) return;
+      fail(new Error("Could not reach relay server"));
       // 4001: the access token was changed (or the cookie expired). Unlock again.
       if (ev.code === 4001) { S.loggedIn = false; location.href = "login?expired"; return; }
       setStatus();
-      if (pending) { pending.reject(new Error("Lost connection to relay")); pending = null; }
-      if (S.loggedIn) scheduleRelayReconnect(); else reject(new Error("Could not reach relay server"));
+      if (pending) { clearTimeout(pending.timer); pending.reject(new Error("Lost connection to relay")); pending = null; }
+      if (S.loggedIn) scheduleRelayReconnect();
     };
     ws.onmessage = (ev) => onRelayMessage(JSON.parse(ev.data));
   });
+  return relayConnecting;
 }
 function send(msg) {
   // Phone feeding the PC: chat, moving and room lists go to the PC, which is the one in gikopoipoi.
@@ -243,8 +254,17 @@ function send(msg) {
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(msg));
 }
 function emit(event, ...args) { send({ t: "emit", event, args }); }
-function request(msg, types) {
-  return new Promise((resolve, reject) => { pending = { types, resolve, reject }; send(msg); });
+// Ask the relay something and wait for the answer. Never waits forever: a
+// dropped message or a stuck relay turns into an error the user can see.
+function request(msg, types, ms = 30000) {
+  return new Promise((resolve, reject) => {
+    if (!S.ws || S.ws.readyState !== 1) return reject(new Error("Not connected to the relay server, try again"));
+    if (pending) { clearTimeout(pending.timer); pending.reject(new Error("Replaced by a newer request")); }
+    const p = { types, resolve, reject };
+    p.timer = setTimeout(() => { if (pending === p) pending = null; reject(new Error("The relay server didn't answer in time, try again")); }, ms);
+    pending = p;
+    send(msg);
+  });
 }
 
 function scheduleRelayReconnect() {
@@ -267,7 +287,7 @@ function scheduleRelayReconnect() {
 
 async function relogin() {
   const name = store.get("name", ""), characterId = store.get("character", "giko"), areaId = store.get("area", "for");
-  const res = await request({ t: "login", name, characterId, areaId, roomId: S.room?.currentRoom?.id || "admin_st" }, ["login-ok"]);
+  const res = await request({ t: "login", name, characterId, areaId, roomId: S.room?.currentRoom?.id || "admin_st" }, ["login-ok"], 45000);
   onLoggedIn(res);
 }
 
@@ -283,7 +303,7 @@ function onLoggedIn(res) {
 
 function onRelayMessage(m) {
   if (pending && (pending.types.includes(m.t) || m.t === "error")) {
-    const p = pending; pending = null;
+    const p = pending; pending = null; clearTimeout(p.timer);
     if (m.t === "error") p.reject(new Error(m.message)); else p.resolve(m);
     return;
   }

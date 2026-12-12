@@ -91,6 +91,12 @@ button { cursor: pointer; }
 #bottom { position: absolute; left: 0; right: 0; bottom: 0;
   padding: 0 calc(12px + var(--sa-r)) calc(14px + var(--sa-b)) calc(12px + var(--sa-l)); }
 #bottom .row { display: flex; align-items: center; justify-content: space-between; }
+/* The overlay containers are wider than their buttons: let taps on their empty
+   parts fall through to whatever is underneath (side buttons, pad). */
+#topbar, #side, #bottom, #bottom .row { pointer-events: none; }
+#topbar > *, #side > *, #bottom > *, #bottom .row > * { pointer-events: auto; }
+#bottom > .row, #bottom > #zooms { pointer-events: none; }
+#zooms > * { pointer-events: auto; }
 .icon-spacer { width: 44px; }
 #brbBtn.on { background: #ffd60a; color: #000; border-color: #ffd60a; }
 .status.brb { background: #ffd60a; color: #000; border-color: transparent; font-weight: 700; }
@@ -159,3 +165,18 @@ button { cursor: pointer; }
 
 #toast { position: absolute; left: 50%; top: calc(64px + var(--sa-t)); transform: translateX(-50%); max-width: 88%;
   background: var(--glass-strong); padding: 9px 14px; border-radius: 12px; font-size: 14px; text-align: center; }
+
+/* ---------- Phone in landscape: little height, so keep the side buttons
+   between the top bar and the bottom controls, keep the bottom rows clear of
+   the side column, and put the room view and pad side by side. */
+@media (orientation: landscape) and (max-height: 520px) {
+  #side { top: calc(62px + var(--sa-t)); transform: none; gap: 6px; }
+  #bottom { padding-right: calc(66px + var(--sa-r)); }
+  #bottom .row { margin-right: -54px; }   /* the row itself may use the corner below the side column */
+  #zooms { margin-bottom: 8px; }
+  #roomView { right: auto; width: min(52vw, 460px); height: calc(100vh - 58px - 136px - var(--sa-t) - var(--sa-b)); }
+  #cam.moving #pad { top: calc(58px + var(--sa-t)); left: calc(24px + min(52vw, 460px) + var(--sa-l)); transform: none; }
+  #cam.moving #chatFeed { left: calc(24px + min(52vw, 460px) + 170px + var(--sa-l)); max-height: 30vh; }
+  #cam.fx-open #chatFeed { bottom: calc(150px + var(--sa-b)); }
+  #chatPanel { top: 15%; }
+}
