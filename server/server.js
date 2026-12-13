@@ -584,7 +584,7 @@ wss.on("connection", (ws, req) => {
         }
         case "hb": {
           if (session) session.heartbeat(msg);
-          return;
+          return reply({ t: "hb-ok" }); // lets the phone tell a dead connection from a quiet one
         }
         case "rooms": {
           if (!session) return reply({ t: "error", message: "not logged in" });

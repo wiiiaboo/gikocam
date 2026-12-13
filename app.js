@@ -232,7 +232,7 @@ function connectRelay() {
     S.ws = ws;
     const timer = setTimeout(() => { ws.close(); fail(new Error("Relay server did not answer (it may be waking up — try again in a minute)")); }, 30000);
     const fail = (e) => { if (relayConnecting) { relayConnecting = null; reject(e); } };
-    ws.onopen = () => { clearTimeout(timer); relayConnecting = null; S.relayRetry = 0; setStatus(); resolve(); };
+    ws.onopen = () => { clearTimeout(timer); S.relayHeard = Date.now(); relayConnecting = null; S.relayRetry = 0; setStatus(); resolve(); };
     ws.onerror = () => {};
     ws.onclose = (ev) => {
       clearTimeout(timer);
@@ -244,10 +244,26 @@ function connectRelay() {
       if (pending) { clearTimeout(pending.timer); pending.reject(new Error("Lost connection to relay")); pending = null; }
       if (S.loggedIn) scheduleRelayReconnect();
     };
-    ws.onmessage = (ev) => onRelayMessage(JSON.parse(ev.data));
+    ws.onmessage = (ev) => { S.relayHeard = Date.now(); onRelayMessage(JSON.parse(ev.data)); };
   });
   return relayConnecting;
 }
+// iOS can leave a socket that died in the background looking open: sends go
+// nowhere, no close event comes, and the relay keeps showing BRB because it
+// never hears the phone again. The relay answers every heartbeat, so a silent
+// "open" socket is dropped here and the session resumed on a fresh one.
+function dropRelay() {
+  const ws = S.ws;
+  if (!ws) return;
+  S.ws = null;
+  ws.onclose = ws.onmessage = null;
+  try { ws.close(); } catch {}
+  if (pending) { clearTimeout(pending.timer); pending.reject(new Error("Lost connection to relay")); pending = null; }
+  setStatus();
+  S.relayRetry = 0;
+  if (S.loggedIn) scheduleRelayReconnect();
+}
+function relaySilentFor() { return S.ws && S.ws.readyState === 1 ? Date.now() - (S.relayHeard || 0) : 0; }
 function send(msg) {
   // Phone feeding the PC: chat, moving and room lists go to the PC, which is the one in gikopoipoi.
   if (S.remote && (msg.t === "emit" || msg.t === "rooms")) return Remote.ctl(msg);
@@ -982,6 +998,13 @@ async function acquireWakeLock() {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && S.loggedIn) {
     acquireWakeLock();
+    // Back from the background: check the relay socket is really alive now
+    // instead of waiting up to 7 s for the heartbeat watchdog.
+    if (!S.remote && S.ws && S.ws.readyState === 1) {
+      const asked = Date.now(), ws = S.ws;
+      send({ t: "hb", live: S.wantLive && S.slot !== null, orient: BRB.orient() });
+      setTimeout(() => { if (S.ws === ws && (S.relayHeard || 0) < asked) dropRelay(); }, 3000);
+    }
     // iOS ends camera tracks when the page is backgrounded; bring them back.
     if (S.videoTrack && S.videoTrack.readyState === "ended") {
       setVideoDevice(S.facing === "front" ? S.frontId : (S.fixedLensId || S.backId)).catch(() => {});
@@ -1086,6 +1109,7 @@ $("brbBtn").onclick = () => { if (S.brb) BRB.exit(); else BRB.enter("pause"); };
 // while live, and cover for it with the BRB stream.
 setInterval(() => {
   if (!S.loggedIn || S.remote) return;
+  if (relaySilentFor() > 7000) return dropRelay();
   send({ t: "hb", live: S.wantLive && S.slot !== null, orient: BRB.orient() });
 }, 2000);
 
