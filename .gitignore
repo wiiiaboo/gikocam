@@ -1,5 +1,6 @@
 node_modules/
-.claude/
+.claude/*
+!.claude/launch.json
 desktop/dist/
 desktop/native/bin/
 desktop/native/GikocamAudio/bin/
