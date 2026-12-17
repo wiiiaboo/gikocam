@@ -133,7 +133,7 @@ $("enter").onclick = async () => {
   S.relayUrl = relay;
   $("enter").disabled = true; $("enter").textContent = "Starting camera…";
   try {
-    await startCamera();            // inside the tap, so iOS allows camera + mic
+    await startCamera();            // inside the tap, so iOS allows the camera
     $("enter").textContent = "Connecting…";
     if (!S.ws || S.ws.readyState !== 1) await connectRelay();
     // A previous session from this phone still in gikopoipoi: end it, or there'd be two of you.
@@ -189,12 +189,13 @@ $("rejoinBtn").onclick = async () => {
   const old = oldSession;
   $("rejoinBtn").disabled = true; $("rejoinBtn").textContent = "Starting camera…";
   try {
-    await startCamera();            // inside the tap, so iOS allows camera + mic
+    await startCamera();            // inside the tap, so iOS allows the camera
     if (!S.ws || S.ws.readyState !== 1) await connectRelay();
     const res = await request({ t: "resume", sessionKey: old.key }, ["resumed", "resume-failed"]);
     if (res.t === "resume-failed") throw new Error("That session has just ended. Enter again.");
     S.sessionKey = old.key; S.userId = res.userId; S.loggedIn = true;
     S.wantLive = !!old.live;
+    if (S.wantLive) await ensureMic().catch(e => toast("Microphone unavailable: " + e.message, 5000));
     applyRoomState(res.room);
     for (const m of res.missed) onRelayMessage(m);
     oldSession = null; $("rejoin").hidden = true;
@@ -335,7 +336,7 @@ function onRelayMessage(m) {
     case "socket":
       if (m.state === "connected") { if (S.wantLive && !S.pc) requestStream(); }
       else if (m.state === "disconnected") { sysMsg("gikopoipoi connection dropped, reconnecting…"); closePeer(); S.streamState = S.wantLive ? "reconnecting" : "off"; }
-      else if (m.state === "rejected") { sysMsg("gikopoipoi rejected the session"); S.wantLive = false; closePeer(); }
+      else if (m.state === "rejected") { sysMsg("gikopoipoi rejected the session"); S.wantLive = false; closePeer(); releaseMic(); }
       return setStatus();
     case "error": return toast(m.message);
   }
@@ -410,7 +411,7 @@ function onGikoEvent(event, args) {
         break;
       }
       sysMsg("Stream refused: " + String(args[0] || "no reason given").replace(/_/g, " "));
-      S.wantLive = false; S.slot = null; S.streamState = "off"; setStatus();
+      S.wantLive = false; S.slot = null; S.streamState = "off"; releaseMic(); setStatus();
       break;
     case "server-rtc-message":
       onRtcMessage(args[0], args[1], args[2]);
@@ -727,12 +728,12 @@ const videoConstraints = (deviceId) => ({
 
 async function startCamera() {
   if (DESKTOP) return startDesktopCamera();
+  // Camera only: an open mic puts iOS into call mode and stops music in other
+  // apps, so the mic is opened at Go live (ensureMic) and closed when the stream ends.
   const s = await navigator.mediaDevices.getUserMedia({
     video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-    audio: { echoCancellation: true, noiseSuppression: true },
   });
   S.videoTrack = s.getVideoTracks()[0];
-  S.audioTrack = s.getAudioTracks()[0];
   await refreshDevices();
   const cur = S.videoTrack.getSettings().deviceId;
   if (S.backId && cur !== S.backId) await setVideoDevice(S.backId);
@@ -962,15 +963,41 @@ function renderLenses() {
 }
 
 // ---- microphone
+// Phone: the mic is only open while streaming (see startCamera). Desktop's comes from the mixer.
+async function ensureMic() {
+  if (DESKTOP || (S.audioTrack && S.audioTrack.readyState === "live")) return;
+  const audio = { echoCancellation: true, noiseSuppression: true };
+  if (S.micId) audio.deviceId = { exact: S.micId };
+  let t;
+  try { t = (await navigator.mediaDevices.getUserMedia({ audio })).getAudioTracks()[0]; }
+  catch (e) {
+    if (!S.micId) throw e;
+    delete audio.deviceId;   // the picked mic is gone: use the default one
+    t = (await navigator.mediaDevices.getUserMedia({ audio })).getAudioTracks()[0];
+  }
+  t.enabled = !S.micMuted && !S.brb;
+  const sender = audioSender();
+  if (sender) await sender.replaceTrack(t).catch(() => {});
+  if (S.audioTrack) S.audioTrack.stop();
+  S.audioTrack = t;
+  renderMics();
+}
+function releaseMic() {
+  if (DESKTOP || S.remote || !S.audioTrack) return;
+  S.audioTrack.stop(); S.audioTrack = null;
+}
+
 function renderMics() {
   const sel = $("mic"); sel.innerHTML = "";
-  const cur = S.audioTrack && S.audioTrack.getSettings().deviceId;
+  const cur = (S.audioTrack && S.audioTrack.getSettings().deviceId) || S.micId;
   for (const d of S.devices.filter(d => d.kind === "audioinput")) {
     const o = document.createElement("option"); o.value = d.deviceId; o.textContent = d.label || "Microphone";
     o.selected = d.deviceId === cur; sel.appendChild(o);
   }
 }
 $("mic").onchange = async (e) => {
+  if (!DESKTOP) S.micId = e.target.value;
+  if (!DESKTOP && !S.audioTrack) return;   // not streaming: used at the next Go live
   try {
     const nt = (await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: e.target.value } } })).getAudioTracks()[0];
     nt.enabled = !S.micMuted && !S.brb;
@@ -1009,7 +1036,7 @@ document.addEventListener("visibilitychange", () => {
     if (S.videoTrack && S.videoTrack.readyState === "ended") {
       setVideoDevice(S.facing === "front" ? S.frontId : (S.fixedLensId || S.backId)).catch(() => {});
     }
-    if (!DESKTOP && S.audioTrack && S.audioTrack.readyState === "ended") $("mic").dispatchEvent(new Event("change"));
+    if (!DESKTOP && S.audioTrack && S.audioTrack.readyState === "ended") ensureMic().catch(() => {});
   }
 });
 
@@ -1123,9 +1150,14 @@ function onBrbHandback(slot) {
 }
 
 // ------------------------------------------------------------------ streaming
-$("live").onclick = () => {
+$("live").onclick = async () => {
   if (S.remote) return Remote.ctl({ t: "live", on: !S.wantLive });
-  if (S.wantLive) stopStream(); else { S.wantLive = true; requestStream(); }
+  if (S.wantLive) stopStream();
+  else {
+    try { await ensureMic(); }
+    catch (e) { toast("Microphone unavailable (" + e.message + "), going live without sound", 5000); }
+    if (!S.wantLive) { S.wantLive = true; requestStream(); }
+  }
   setStatus();
 };
 
@@ -1134,7 +1166,7 @@ function requestStream(preferSlot = null) {
   const slot = Number.isInteger(preferSlot) ? preferSlot : S.streams.findIndex(s => !s.isActive);
   if (slot < 0) {
     toast(S.streams.length ? "Every stream slot in this room is taken" : "This room has no stream slots. Pick another room.", 4000);
-    S.wantLive = false; setStatus();
+    S.wantLive = false; releaseMic(); setStatus();
     $("roomBtn").click();
     return;
   }
@@ -1219,6 +1251,7 @@ function stopStream() {
   BRB.stop();
   emit("user-want-to-stop-stream");
   closePeer(); S.slot = null;
+  releaseMic();
   setStatus();
 }
 

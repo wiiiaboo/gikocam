@@ -142,6 +142,8 @@ $("remoteBtn").onclick = async () => {
   btn.disabled = true; btn.textContent = "Starting camera…";
   try {
     await startCamera();            // inside the tap, so iOS allows camera + mic
+    // The PC mixes the phone's mic in, so it's sent from the start of the link.
+    await ensureMic().catch(e => toast("Microphone unavailable: " + e.message, 5000));
     btn.textContent = "Connecting to your PC…";
     if (!S.ws || S.ws.readyState !== 1) await connectRelay();
     await Remote.start();
