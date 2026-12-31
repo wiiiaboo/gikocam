@@ -725,11 +725,19 @@ const videoConstraints = (deviceId) => ({
   deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 },
 });
 
+// The plain microphone. Echo cancelling puts an iPhone in its phone-call audio
+// mode (background cut, voice levelled), and leaving these out means "on". The
+// phone page never plays sound, so there is no echo to cancel.
+const micConstraints = (deviceId) => ({
+  ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+  echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+});
+
 async function startCamera() {
   if (DESKTOP) return startDesktopCamera();
   const s = await navigator.mediaDevices.getUserMedia({
     video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-    audio: { echoCancellation: true, noiseSuppression: true },
+    audio: micConstraints(),
   });
   S.videoTrack = s.getVideoTracks()[0];
   S.audioTrack = s.getAudioTracks()[0];
@@ -782,7 +790,7 @@ async function startDesktopCamera() {
   try { S.audioTrack = await Mixer.start(); }
   catch (e) {
     toast("Audio mixer failed (" + e.message + "), using the default microphone", 6000);
-    S.audioTrack = (await navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks()[0];
+    S.audioTrack = (await navigator.mediaDevices.getUserMedia({ audio: micConstraints() })).getAudioTracks()[0];
   }
   await refreshDevices();   // labels are only known after access was granted
   showPreview(); renderMics();
@@ -972,7 +980,7 @@ function renderMics() {
 }
 $("mic").onchange = async (e) => {
   try {
-    const nt = (await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: e.target.value } } })).getAudioTracks()[0];
+    const nt = (await navigator.mediaDevices.getUserMedia({ audio: micConstraints(e.target.value) })).getAudioTracks()[0];
     nt.enabled = !S.micMuted && !S.brb;
     const sender = audioSender();
     if (sender) await sender.replaceTrack(nt);
@@ -1257,6 +1265,11 @@ setInterval(async () => {
   const vs = S.videoTrack ? S.videoTrack.getSettings() : {};
   lines.push(`camera  ${S.videoTrack ? S.videoTrack.label : "-"} ${vs.width || "?"}x${vs.height || "?"} zoom ${(+currentZoom()).toFixed(2)}`);
   { const si = typeof Fx !== "undefined" && Fx.stabInfo(); if (si) lines.push(si); }
+  if (S.audioTrack && !DESKTOP) {
+    // What the phone really does, which can differ from what was asked for.
+    const as = S.audioTrack.getSettings(), on = (v) => (v === undefined ? "?" : v ? "ON" : "off");
+    lines.push(`mic     echo cancel ${on(as.echoCancellation)}  noise ${on(as.noiseSuppression)}  auto volume ${on(as.autoGainControl)}`);
+  }
   lines.push(`relay   ${S.ws && S.ws.readyState === 1 ? "connected" : "down"}   stream ${S.streamState}${S.slot !== null ? " (slot " + S.slot + ")" : ""}`);
   const sender = videoSender();
   if (sender) {
